@@ -2,7 +2,7 @@
 
 `com.uzylabs.sentinelshield.prosec` · version code `10006` · minimum Android 7.0 (API 24) · target Android 16 (API 36).
 
-**Not published.** The intended channel is a paid download on Google Play. This directory does not offer an installable public APK. The older 1.0.5 debug download and the historical 1.0.0 bundle in the parent directory are not updates for this release.
+**Not published.** The intended channel is a paid download on Google Play. The APK in this folder is a debug test build, not a public production or Google Play release. The older 1.0.5 debug download and the historical 1.0.0 bundle in the parent directory are not updates for this release.
 
 ## Contents
 

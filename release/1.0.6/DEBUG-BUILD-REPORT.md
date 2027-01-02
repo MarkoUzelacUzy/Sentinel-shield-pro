@@ -9,4 +9,4 @@
 - Unit tests: passed
 - Android lint: passed
 - APK signature verification: passed
-- SHA-256: recorded in SHA256SUMS.txt
+- SHA-256: recorded in SHA256SUMS-debug.txt
