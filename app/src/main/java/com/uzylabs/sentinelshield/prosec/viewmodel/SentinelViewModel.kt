@@ -89,7 +89,14 @@ data class RadarObservation(
     val captureLatitude: Double? = null,
     val captureLongitude: Double? = null,
     val captureAccuracyMeters: Float? = null,
-    val cipheringStatus: String? = null
+    val cipheringStatus: String? = null,
+    val carrierName: String? = null,
+    val bandLabel: String? = null,
+    val encryptionProfile: String? = null,
+    val deviceClass: RfDeviceClass? = null,
+    val vendor: String? = null,
+    val estimatedDistanceMeters: Int? = null,
+    val locationSource: String? = null
 )
 
 sealed class ForensicExportUiState {
@@ -685,6 +692,15 @@ class SentinelViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             cellTowerRepository.setExternalLookupConsent(enabled)
             scheduleCloudPreferencesSync()
+        }
+    }
+
+    fun setBeaconDbEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            cellTowerRepository.setBeaconDbEnabled(enabled)
+            if (enabled) {
+                refreshAllTelemetry(manual = true)
+            }
         }
     }
 

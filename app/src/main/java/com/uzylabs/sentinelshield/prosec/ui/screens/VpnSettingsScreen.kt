@@ -52,6 +52,7 @@ fun VpnSettingsScreen(
     customSatelliteUrl: String,
     permissionState: PermissionDashboardState,
     onToggleOpenCellIdConsent: (Boolean) -> Unit = {},
+    onToggleBeaconDb: (Boolean) -> Unit = {},
     onSaveOpenCellIdKey: (String) -> Unit = {},
     onSaveDualOpenCellIdKeys: ((String, String) -> Unit)? = null,
     onSetPreferredKeyTier: ((String) -> Unit)? = null,
@@ -521,6 +522,40 @@ fun VpnSettingsScreen(
                             .testTag("settings_opencellid_consent_switch")
                     )
                 }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "BeaconDB Free Geolocation (No Key)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = PhosphorTextPrimary
+                        )
+                        Text(
+                            text = "Open-source MLS successor (CC0/ODbL). Resolves cell towers automatically without API key; never uses IP fallback or sends GPS/SIM IDs.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PhosphorTextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = openCellIdConfig.beaconDbEnabled,
+                        onCheckedChange = onToggleBeaconDb,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_beacondb_toggle_switch")
+                    )
+                }
+                TelemetryRow(
+                    "BeaconDB Status",
+                    if (openCellIdConfig.beaconDbEnabled) openCellIdConfig.beaconDbLastStatus else "DISABLED (OPT-IN)",
+                    accentColor = if (openCellIdConfig.beaconDbEnabled) PhosphorCyan else TextMuted
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                HorizontalDivider(color = PhosphorBorderSubtle)
                 Spacer(modifier = Modifier.height(6.dp))
                 TelemetryRow(
                     "External Lookup Consent",

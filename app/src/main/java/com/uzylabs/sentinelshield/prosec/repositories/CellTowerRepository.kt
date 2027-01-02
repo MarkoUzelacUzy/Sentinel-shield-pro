@@ -52,6 +52,7 @@ class CellTowerRepository(
     private val keySecondaryPref = stringPreferencesKey("opencellid_api_key_secondary")
     private val preferredTierPref = stringPreferencesKey("opencellid_preferred_tier")
     private val consentPref = booleanPreferencesKey("opencellid_external_lookup_consent")
+    private val beaconDbPref = booleanPreferencesKey("beacondb_free_lookup_enabled")
     private val cacheTtlMs = 7L * 24L * 60L * 60L * 1000L // 7 days
 
     @Volatile
@@ -81,6 +82,16 @@ class CellTowerRepository(
         context.openCellIdDataStore.data.map { it[consentPref] ?: false }.first()
 
     fun isExternalLookupConsented(): Boolean = _config.value.externalLookupConsentEnabled
+
+    suspend fun isBeaconDbEnabledAsync(): Boolean =
+        context.openCellIdDataStore.data.map { it[beaconDbPref] ?: false }.first()
+
+    suspend fun setBeaconDbEnabled(enabled: Boolean) {
+        context.openCellIdDataStore.edit { prefs ->
+            prefs[beaconDbPref] = enabled
+        }
+        updateConfigState(if (enabled) "BEACONDB_ENABLED" else "BEACONDB_DISABLED")
+    }
 
     suspend fun setExternalLookupConsent(enabled: Boolean) {
         context.openCellIdDataStore.edit { prefs ->
@@ -178,6 +189,7 @@ class CellTowerRepository(
         val primary = getSavedPrimaryApiKey()
         val secondary = getSavedSecondaryApiKey()
         val consentEnabled = isExternalLookupConsentedAsync()
+        val beaconDbEnabled = isBeaconDbEnabledAsync()
         val preferredTier = context.openCellIdDataStore.data.map { it[preferredTierPref] ?: "AUTO" }.first()
         val now = System.currentTimeMillis()
         val primaryCool = (primaryCooldownUntilMs - now).coerceAtLeast(0L) / 1000L
@@ -185,12 +197,18 @@ class CellTowerRepository(
 
         val hasAnyKey = primary.isNotBlank() || secondary.isNotBlank()
         val tier = when {
-            !hasAnyKey -> "NONE"
+            !hasAnyKey -> if (beaconDbEnabled) "BEACONDB" else "NONE"
             primary.isNotBlank() && primaryCool == 0L -> "PRIMARY"
             secondary.isNotBlank() && secondaryCool == 0L -> "SECONDARY"
-            primaryCool > 0L && secondaryCool > 0L -> "COOLDOWN_EXHAUSTED"
+            primaryCool > 0L && secondaryCool > 0L -> if (beaconDbEnabled) "BEACONDB" else "COOLDOWN_EXHAUSTED"
             primary.isNotBlank() -> "PRIMARY_COOLING_DOWN"
             else -> "SECONDARY"
+        }
+
+        val beaconStatus = when {
+            statusOverride?.startsWith("BEACONDB_") == true -> statusOverride
+            beaconDbEnabled -> "BEACONDB_READY (NO KEY)"
+            else -> "OPT_IN_DISABLED"
         }
 
         _config.update {
@@ -205,11 +223,15 @@ class CellTowerRepository(
                 lastFailoverTimestamp = lastFailoverTimestampMs,
                 failoverCount = failoverCount,
                 externalLookupConsentEnabled = consentEnabled,
+                beaconDbEnabled = beaconDbEnabled,
+                beaconDbLastStatus = beaconStatus,
                 lastSyncStatus = statusOverride ?: when {
-                    !consentEnabled -> "OPT_IN_DISABLED"
+                    !consentEnabled && !beaconDbEnabled -> "OPT_IN_DISABLED"
+                    !consentEnabled && beaconDbEnabled -> "BEACONDB_READY (NO KEY)"
                     primaryCool > 0L && secondary.isNotBlank() -> "FAILOVER_ACTIVE (SEC_KEY)"
                     primaryCool > 0L -> "PRIMARY_RATE_LIMITED"
                     hasAnyKey -> "READY"
+                    beaconDbEnabled -> "BEACONDB_FALLBACK_ACTIVE"
                     else -> "API_KEY_REQUIRED"
                 }
             )
@@ -240,12 +262,17 @@ class CellTowerRepository(
         val lat = cached.latitude ?: return null
         val lon = cached.longitude ?: return null
         if (!GeospatialEngine.isValidCoordinate(lat, lon)) return null
+        val cachedSource = if (cached.attribution.contains("BeaconDB", ignoreCase = true)) {
+            "BeaconDB (Local Cache)"
+        } else {
+            "OpenCellID (Local Cache)"
+        }
         return CellCoordinates(
             latitude = lat,
             longitude = lon,
             accuracyMeters = cached.rangeMeters,
             provenance = "room_cached_${cached.confidence.lowercase()}",
-            source = "OpenCellID (Local Cache)"
+            source = cachedSource
         )
     }
 
@@ -256,12 +283,17 @@ class CellTowerRepository(
             if (cached.latitude != null && cached.longitude != null &&
                 GeospatialEngine.isValidCoordinate(cached.latitude, cached.longitude)
             ) {
+                val cachedSource = if (cached.attribution.contains("BeaconDB", ignoreCase = true)) {
+                    "BeaconDB (Local Cache)"
+                } else {
+                    "OpenCellID (Local Cache)"
+                }
                 return CellCoordinates(
                     latitude = cached.latitude,
                     longitude = cached.longitude,
                     accuracyMeters = cached.rangeMeters,
                     provenance = "room_cached_${cached.confidence.lowercase()}",
-                    source = "OpenCellID (Local Cache)"
+                    source = cachedSource
                 )
             }
             // Cached negative result within 6 hours -> skip redundant network call
@@ -270,12 +302,14 @@ class CellTowerRepository(
             }
         }
 
-        // Strict opt-in gate: never perform external lookups unless user explicitly consented.
+        // Strict opt-in gate: never perform external lookups unless OpenCellID or BeaconDB is enabled.
         val consentEnabled = isExternalLookupConsentedAsync()
-        if (!consentEnabled) {
+        val beaconDbEnabled = isBeaconDbEnabledAsync()
+        if (!consentEnabled && !beaconDbEnabled) {
             _config.update {
                 it.copy(
                     externalLookupConsentEnabled = false,
+                    beaconDbEnabled = false,
                     lastSyncStatus = "OPT_IN_DISABLED"
                 )
             }
@@ -285,44 +319,60 @@ class CellTowerRepository(
         val preferredTier = context.openCellIdDataStore.data.map { it[preferredTierPref] ?: "AUTO" }.first()
         val primaryKey = getSavedPrimaryApiKey()
         val secondaryKey = getSavedSecondaryApiKey()
-        if (primaryKey.isBlank() && secondaryKey.isBlank()) {
-            updateConfigState("API_KEY_REQUIRED")
-            return null
-        }
 
-        val isPrimaryCooling = nowMs < primaryCooldownUntilMs
-        val skipPrimary = when (preferredTier) {
-            "PRIMARY" -> false
-            "SECONDARY" -> true
-            else -> isPrimaryCooling
-        }
-        val outcome = resolver.resolveWithDualKeys(
-            cell = cell,
-            primaryKey = primaryKey,
-            secondaryKey = secondaryKey,
-            skipPrimary = skipPrimary
-        )
+        var outcome: com.uzylabs.sentinelshield.prosec.telemetry.TowerLookupOutcome? = null
 
-        if (outcome.failedOver) {
-            primaryCooldownUntilMs = nowMs + 15L * 60L * 1000L
-            failoverCount++
-            lastFailoverTimestampMs = nowMs
-        } else if (CellTowerResolver.isRateLimitOrQuotaExhausted(outcome.statusDetail)) {
-            if (outcome.tokenTierUsed == "PRIMARY") {
+        // 1. Try OpenCellID if user explicitly consented AND has an API key
+        if (consentEnabled && (primaryKey.isNotBlank() || secondaryKey.isNotBlank())) {
+            val isPrimaryCooling = nowMs < primaryCooldownUntilMs
+            val skipPrimary = when (preferredTier) {
+                "PRIMARY" -> false
+                "SECONDARY" -> true
+                else -> isPrimaryCooling
+            }
+            val ocOutcome = resolver.resolveWithDualKeys(
+                cell = cell,
+                primaryKey = primaryKey,
+                secondaryKey = secondaryKey,
+                skipPrimary = skipPrimary
+            )
+            if (ocOutcome.failedOver) {
                 primaryCooldownUntilMs = nowMs + 15L * 60L * 1000L
+                failoverCount++
+                lastFailoverTimestampMs = nowMs
+            } else if (CellTowerResolver.isRateLimitOrQuotaExhausted(ocOutcome.statusDetail)) {
+                if (ocOutcome.tokenTierUsed == "PRIMARY") {
+                    primaryCooldownUntilMs = nowMs + 15L * 60L * 1000L
+                } else {
+                    secondaryCooldownUntilMs = nowMs + 15L * 60L * 1000L
+                }
+            }
+            outcome = ocOutcome
+        }
+
+        // 2. Automatic fallback to free keyless BeaconDB when enabled and OpenCellID did not return coordinates
+        if ((outcome?.coordinates == null) && beaconDbEnabled) {
+            val beaconOutcome = resolver.resolveWithBeaconDb(cell)
+            outcome = if (beaconOutcome.coordinates != null || outcome == null) {
+                beaconOutcome
             } else {
-                secondaryCooldownUntilMs = nowMs + 15L * 60L * 1000L
+                outcome
             }
         }
 
-        updateConfigState(outcome.statusDetail)
+        val finalOutcome = outcome ?: run {
+            updateConfigState(if (consentEnabled) "API_KEY_REQUIRED" else "OPT_IN_DISABLED")
+            return null
+        }
+
+        updateConfigState(finalOutcome.statusDetail)
 
         val mcc = cell.mcc ?: return null
         val mnc = cell.mnc ?: return null
         val areaCode = cell.areaCode ?: return null
         val cellId = cell.cellId ?: return null
 
-        val validatedCoords = outcome.coordinates?.takeIf {
+        val validatedCoords = finalOutcome.coordinates?.takeIf {
             GeospatialEngine.isValidCoordinate(it.latitude, it.longitude)
         }
 
@@ -337,28 +387,29 @@ class CellTowerRepository(
                 latitude = validatedCoords?.latitude,
                 longitude = validatedCoords?.longitude,
                 rangeMeters = validatedCoords?.accuracyMeters,
-                samplesCount = outcome.samplesCount,
-                confidence = outcome.confidence.name,
-                attribution = outcome.attribution,
+                samplesCount = finalOutcome.samplesCount,
+                confidence = finalOutcome.confidence.name,
+                attribution = finalOutcome.attribution,
                 fetchedAtMs = nowMs
             )
         )
 
         if (validatedCoords != null) {
+            val logSource = if (finalOutcome.tokenTierUsed == "BEACONDB") "BeaconDB API" else "OpenCellID API"
             evidenceLogDao?.insertLog(
                 EvidenceLogEntity(
                     domain = "CELLULAR",
                     timestampMs = nowMs,
                     capturedAt = utcNow(nowMs),
-                    source = "OpenCellID API",
+                    source = logSource,
                     measurement = "${cell.technology} CI=$cellId -> ${"%.5f".format(validatedCoords.latitude)},${"%.5f".format(validatedCoords.longitude)}",
-                    confidence = outcome.confidence.name,
-                    verificationStatus = if (outcome.confidence == TowerLocationConfidence.VERIFIED_DATABASE_LOCATION) {
+                    confidence = finalOutcome.confidence.name,
+                    verificationStatus = if (finalOutcome.confidence == TowerLocationConfidence.VERIFIED_DATABASE_LOCATION) {
                         "VERIFIED"
                     } else {
                         "LIMITED_CONFIDENCE"
                     },
-                    details = "MCC=$mcc MNC=$mnc TAC=$areaCode Range=${validatedCoords.accuracyMeters ?: "--"}m Samples=${outcome.samplesCount ?: "--"} Token=${outcome.tokenTierUsed}${if (outcome.failedOver) " [FAILOVER]" else ""}"
+                    details = "MCC=$mcc MNC=$mnc TAC=$areaCode Range=${validatedCoords.accuracyMeters ?: "--"}m Samples=${finalOutcome.samplesCount ?: "--"} Source=${finalOutcome.tokenTierUsed}${if (finalOutcome.failedOver) " [FAILOVER]" else ""}"
                 )
             )
         }

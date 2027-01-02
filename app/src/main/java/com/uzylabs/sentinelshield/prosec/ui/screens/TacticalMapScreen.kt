@@ -62,9 +62,11 @@ private const val SRC_TOWERS_4G = "sentinel_src_towers_4g"
 private const val SRC_TOWERS_LEGACY = "sentinel_src_towers_legacy"
 private const val SRC_TOWERS_SELECTED = "sentinel_src_towers_selected"
 private const val SRC_TOWER_RANGE = "sentinel_src_tower_range"
+private const val SRC_RF_PROXIMITY = "sentinel_src_rf_proximity"
 
 private const val LYR_TOWER_RANGE_FILL = "sentinel_lyr_tower_range_fill"
 private const val LYR_TOWER_RANGE_LINE = "sentinel_lyr_tower_range_line"
+private const val LYR_RF_PROXIMITY_LINE = "sentinel_lyr_rf_proximity_line"
 private const val LYR_GNSS_ACCURACY = "sentinel_lyr_gnss_acc"
 private const val LYR_GNSS_DOT = "sentinel_lyr_gnss_dot"
 private const val LYR_TOWERS_5G = "sentinel_lyr_towers_5g"
@@ -533,12 +535,28 @@ fun TacticalMapScreen(
                     fontSize = 9.sp,
                     color = PhosphorPrimary
                 )
-                if (!openCellIdConfig.apiKeyConfigured) {
-                    Text(
-                        text = "OpenCellID key unset in Settings · only local cached/device coords plotted",
-                        fontSize = 8.sp,
-                        color = PhosphorAmber
-                    )
+                when {
+                    openCellIdConfig.beaconDbEnabled && openCellIdConfig.apiKeyConfigured -> {
+                        Text(
+                            text = "BeaconDB (free) + OpenCellID aktivno · ${verifiedTowers.size} locirano",
+                            fontSize = 8.sp,
+                            color = PhosphorPrimary
+                        )
+                    }
+                    openCellIdConfig.beaconDbEnabled -> {
+                        Text(
+                            text = "BeaconDB (free, bez ključa) aktivno · ${openCellIdConfig.beaconDbLastStatus}",
+                            fontSize = 8.sp,
+                            color = PhosphorCyan
+                        )
+                    }
+                    !openCellIdConfig.apiKeyConfigured -> {
+                        Text(
+                            text = "Uključi BeaconDB (besplatno) ili OpenCellID ključ u Postavkama za lokacije tornjeva",
+                            fontSize = 8.sp,
+                            color = PhosphorAmber
+                        )
+                    }
                 }
             }
 
@@ -648,6 +666,11 @@ fun TacticalMapScreen(
                     accentColor = techColor
                 )
                 TelemetryRow(
+                    "Operator / Source",
+                    "${com.uzylabs.sentinelshield.prosec.telemetry.OfflineCarrierAndBandCatalog.resolveCarrierName(tower.mcc, tower.mnc)} · ${if (tower.attribution.contains("BeaconDB", ignoreCase = true)) "BeaconDB" else "OpenCellID"}",
+                    accentColor = PhosphorCyan
+                )
+                TelemetryRow(
                     "Identity Codes",
                     "MCC ${tower.mcc} · MNC ${tower.mnc} · TAC/LAC ${tower.areaCode}${if (tower.technology.uppercase() == "LTE") " · eNodeB ${tower.cellId shr 8}" else ""}"
                 )
@@ -657,7 +680,7 @@ fun TacticalMapScreen(
                 )
                 TelemetryRow(
                     "Measurements",
-                    "${tower.samplesCount ?: "--"} verified samples · ${tower.attribution}"
+                    "${tower.samplesCount ?: "--"} samples · ${tower.attribution}"
                 )
             }
         } else if (selectedCellEntity != null) {
@@ -691,12 +714,33 @@ fun TacticalMapScreen(
                     }
                 }
             ) {
+                val carrier = com.uzylabs.sentinelshield.prosec.telemetry.OfflineCarrierAndBandCatalog.resolveCarrierName(
+                    selectedCellEntity.mcc,
+                    selectedCellEntity.mnc
+                )
+                val enc = com.uzylabs.sentinelshield.prosec.telemetry.OfflineCarrierAndBandCatalog.describeEncryptionProfile(
+                    technology = selectedCellEntity.technology,
+                    cipheringAlgorithm = selectedCellEntity.cipheringAlgorithm,
+                    isCipheringEncrypted = selectedCellEntity.isCipheringEncrypted,
+                    mcc = selectedCellEntity.mcc
+                )
+                val sectorInfo = com.uzylabs.sentinelshield.prosec.telemetry.OfflineCarrierAndBandCatalog.formatCellSectorSummary(selectedCellEntity)
+                TelemetryRow(
+                    "Operator",
+                    "${com.uzylabs.sentinelshield.prosec.telemetry.OfflineCarrierAndBandCatalog.formatTechnologyLabel(selectedCellEntity.technology)} • $carrier",
+                    accentColor = PhosphorPrimary
+                )
                 TelemetryRow(
                     "Tower Location",
                     selectedCellEntity.coordinates?.let {
-                        "%.5f, %.5f (±%.0fm)".format(it.latitude, it.longitude, it.accuracyMeters ?: 0f)
+                        "%.5f, %.5f (±%.0fm) • ${it.source}".format(it.latitude, it.longitude, it.accuracyMeters ?: 0f)
                     } ?: "UNLOCATED RF OBSERVATION (NO FABRICATED COORDS)",
                     accentColor = if (selectedCellEntity.coordinates != null) PhosphorPrimary else PhosphorAmber
+                )
+                TelemetryRow(
+                    "Sector & Band",
+                    sectorInfo,
+                    accentColor = if (enc.isWeakOrUnencrypted) PhosphorRed else PhosphorCyan
                 )
                 TelemetryRow(
                     "Distance & Bearing",
@@ -757,6 +801,9 @@ private fun ensureOverlaySourcesAndLayers(style: Style) {
     if (style.getSource(SRC_TOWER_RANGE) == null) {
         style.addSource(GeoJsonSource(SRC_TOWER_RANGE))
     }
+    if (style.getSource(SRC_RF_PROXIMITY) == null) {
+        style.addSource(GeoJsonSource(SRC_RF_PROXIMITY))
+    }
     if (style.getSource(SRC_CELLULAR) == null) {
         style.addSource(GeoJsonSource(SRC_CELLULAR))
     }
@@ -775,6 +822,16 @@ private fun ensureOverlaySourcesAndLayers(style: Style) {
             LineLayer(LYR_TOWER_RANGE_LINE, SRC_TOWER_RANGE).withProperties(
                 PropertyFactory.lineColor(AndroidColor.rgb(0, 229, 255)),
                 PropertyFactory.lineWidth(1.8f)
+            )
+        )
+    }
+    // 1b. Honest RF Proximity Zone Ring around host GPS for active unlocated BLE/Wi-Fi/Cell signals
+    if (style.getLayer(LYR_RF_PROXIMITY_LINE) == null) {
+        style.addLayer(
+            LineLayer(LYR_RF_PROXIMITY_LINE, SRC_RF_PROXIMITY).withProperties(
+                PropertyFactory.lineColor(AndroidColor.argb(170, 57, 255, 20)),
+                PropertyFactory.lineWidth(1.4f),
+                PropertyFactory.lineDasharray(arrayOf(3f, 2f))
             )
         )
     }
@@ -940,8 +997,10 @@ private fun syncOverlayGeoJson(
     }
 
     // Selected Tower Halo Ring
-    val selectedTowerFeature = if (selectedTower?.latitude != null && selectedTower.longitude != null) {
-        listOf(Feature.fromGeometry(Point.fromLngLat(selectedTower.longitude!!, selectedTower.latitude!!)))
+    val selLat = selectedTower?.latitude
+    val selLon = selectedTower?.longitude
+    val selectedTowerFeature = if (selLat != null && selLon != null) {
+        listOf(Feature.fromGeometry(Point.fromLngLat(selLon, selLat)))
     } else emptyList()
     style.getSourceAs<GeoJsonSource>(SRC_TOWERS_SELECTED)?.setGeoJson(FeatureCollection.fromFeatures(selectedTowerFeature))
     style.getLayer(LYR_TOWERS_SELECTED)?.setProperties(
@@ -960,6 +1019,36 @@ private fun syncOverlayGeoJson(
         }
     } else emptyList()
     style.getSourceAs<GeoJsonSource>(SRC_CELLULAR)?.setGeoJson(FeatureCollection.fromFeatures(cellFeatures))
+
+    // 5. Honest RF Proximity Ring around host GPS for unlocated BLE/Wi-Fi/Cellular detections
+    val hasUnlocatedSignals = (layers.showBleLayer && state.ble.devices.any { it.rssi != null }) ||
+        (layers.showWifiLayer && state.wifi.nearbyScans.isNotEmpty()) ||
+        (layers.showCellularLayer && state.cellEntities.any { it.coordinates == null })
+    val proximityFeatures = if (
+        layers.showRangeRings &&
+        hasUnlocatedSignals &&
+        gpsLat != null &&
+        gpsLon != null &&
+        GeospatialEngine.isValidCoordinate(gpsLat, gpsLon)
+    ) {
+        buildList {
+            // Subtle 60m local BLE/Wi-Fi awareness ring & 450m unlocated cell range estimate ring
+            val bleRing = GeospatialEngine.generateGeodesicCirclePolygon(gpsLat, gpsLon, 60.0)
+            if (bleRing.isNotEmpty()) {
+                add(Feature.fromGeometry(Polygon.fromLngLats(listOf(bleRing.map { (lon, lat) -> Point.fromLngLat(lon, lat) }))))
+            }
+            if (layers.showCellularLayer && state.cellEntities.any { it.coordinates == null }) {
+                val cellRing = GeospatialEngine.generateGeodesicCirclePolygon(gpsLat, gpsLon, 450.0)
+                if (cellRing.isNotEmpty()) {
+                    add(Feature.fromGeometry(Polygon.fromLngLats(listOf(cellRing.map { (lon, lat) -> Point.fromLngLat(lon, lat) }))))
+                }
+            }
+        }
+    } else emptyList()
+    style.getSourceAs<GeoJsonSource>(SRC_RF_PROXIMITY)?.setGeoJson(FeatureCollection.fromFeatures(proximityFeatures))
+    style.getLayer(LYR_RF_PROXIMITY_LINE)?.setProperties(
+        PropertyFactory.visibility(if (proximityFeatures.isNotEmpty()) Property.VISIBLE else Property.NONE)
+    )
 }
 
 private fun isCellVisibleByLayer(cell: CellEntity, layers: MapLayerSettings): Boolean {

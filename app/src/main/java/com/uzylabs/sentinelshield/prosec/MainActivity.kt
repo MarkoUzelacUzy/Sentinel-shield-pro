@@ -598,7 +598,9 @@ fun SentinelMainApp(
                     onOpenPermissions = {
                         commandSubTab = CommandSubTab.PERMISSIONS
                         currentTab = SentinelTab.SETTINGS
-                    }
+                    },
+                    openCellIdConfig = openCellIdConfig,
+                    onToggleBeaconDb = { viewModel.setBeaconDbEnabled(it) }
                 )
                 SentinelTab.MAP -> TacticalMapScreen(
                     state = state,
@@ -755,6 +757,7 @@ fun SentinelMainApp(
                                 customSatelliteUrl = customSatelliteUrl,
                                 permissionState = permissionState,
                                 onToggleOpenCellIdConsent = { viewModel.setOpenCellIdExternalLookupConsent(it) },
+                                onToggleBeaconDb = { viewModel.setBeaconDbEnabled(it) },
                                 onSaveOpenCellIdKey = { viewModel.saveOpenCellIdKey(it) },
                                 onSaveDualOpenCellIdKeys = { primary, secondary -> viewModel.saveDualOpenCellIdKeys(primary, secondary) },
                                  onSetPreferredKeyTier = { viewModel.setPreferredKeyTier(it) },

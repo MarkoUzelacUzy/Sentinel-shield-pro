@@ -96,10 +96,12 @@ data class OpenCellIdConfig(
     val lastFailoverTimestamp: Long? = null,
     val failoverCount: Int = 0,
     val externalLookupConsentEnabled: Boolean = false,
+    val beaconDbEnabled: Boolean = false,
+    val beaconDbLastStatus: String = "OPT_IN_DISABLED",
     val lastSyncStatus: String = "OPT_IN_DISABLED",
     val cachedTowerCount: Int = 0,
     val preferredKeyTier: String = "AUTO",
-    val attribution: String = "Cell data © OpenCelliD (CC BY-SA 4.0) · Base map © OpenStreetMap contributors"
+    val attribution: String = "Cell data © OpenCelliD (CC BY-SA 4.0) · BeaconDB (CC0 / ODbL) · © OpenStreetMap"
 )
 
 /**

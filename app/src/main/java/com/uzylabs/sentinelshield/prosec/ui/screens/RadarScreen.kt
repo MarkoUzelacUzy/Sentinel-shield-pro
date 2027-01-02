@@ -262,6 +262,8 @@ fun RadarScreen(
     cellAnomalyRisk: CellAnomalyRiskLevel = CellAnomalyRiskLevel.NORMAL,
     onNavigateToAnomalies: () -> Unit = {},
     onOpenPermissions: (() -> Unit)? = null,
+    openCellIdConfig: OpenCellIdConfig? = null,
+    onToggleBeaconDb: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var radarZoom by remember { mutableFloatStateOf(1.0f) }

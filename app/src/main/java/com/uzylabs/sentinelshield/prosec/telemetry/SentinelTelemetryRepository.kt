@@ -270,8 +270,9 @@ class SentinelTelemetryRepository private constructor(private val appContext: Co
 
         repoScope.launch {
             val consentEnabled = cellTowerRepository.isExternalLookupConsentedAsync()
+            val beaconDbEnabled = cellTowerRepository.isBeaconDbEnabledAsync()
             for (cell in candidates) {
-                if (!consentEnabled) {
+                if (!consentEnabled && !beaconDbEnabled) {
                     val cached = cellTowerRepository.findCachedCoordinates(cell.id)
                     if (cached != null) applyResolvedCoordinates(cell.id, cached)
                     continue

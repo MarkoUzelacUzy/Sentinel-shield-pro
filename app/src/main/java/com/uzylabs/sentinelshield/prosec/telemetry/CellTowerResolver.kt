@@ -231,4 +231,189 @@ class CellTowerResolver {
             conn?.disconnect()
         }
     }
+
+    /**
+     * Free, open-source BeaconDB (MLS successor) cell tower geolocation.
+     * Requires zero API key, always passes considerIp=false, and rejects any ipf fallback.
+     */
+    suspend fun resolveWithBeaconDb(cell: CellEvidence): TowerLookupOutcome = withContext(Dispatchers.IO) {
+        val payload = buildBeaconDbCellPayload(cell)
+            ?: return@withContext TowerLookupOutcome(
+                coordinates = null,
+                confidence = TowerLocationConfidence.UNKNOWN_LOCATION,
+                samplesCount = null,
+                statusDetail = "BEACONDB_MISSING_CELL_FIELDS",
+                attribution = BEACONDB_ATTRIBUTION,
+                tokenTierUsed = "BEACONDB"
+            )
+
+        rateMutex.withLock {
+            val elapsed = System.currentTimeMillis() - lastRequestAtMs
+            if (elapsed < 1000L) {
+                kotlinx.coroutines.delay(1000L - elapsed)
+            }
+            lastRequestAtMs = System.currentTimeMillis()
+        }
+
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(BEACONDB_ENDPOINT).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 6000
+                readTimeout = 6000
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", BEACONDB_USER_AGENT)
+            }
+            conn.outputStream.use { out ->
+                out.write(payload.toString().toByteArray(Charsets.UTF_8))
+            }
+
+            val code = conn.responseCode
+            val body = if (code in 200..299) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+            }
+
+            parseBeaconDbResponse(httpCode = code, body = body)
+        } catch (e: Exception) {
+            TowerLookupOutcome(
+                coordinates = null,
+                confidence = TowerLocationConfidence.UNKNOWN_LOCATION,
+                samplesCount = null,
+                statusDetail = "BEACONDB_NETWORK_ERROR: ${e.javaClass.simpleName}",
+                attribution = BEACONDB_ATTRIBUTION,
+                tokenTierUsed = "BEACONDB"
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Pure JSON helpers exposed for deterministic unit testing without network calls.
+     */
+    internal object BeaconDbCodec {
+        const val BEACONDB_ENDPOINT = "https://api.beacondb.net/v1/geolocate"
+        const val BEACONDB_ATTRIBUTION = "Cell data © BeaconDB (CC0 / ODbL)"
+        const val BEACONDB_USER_AGENT = "SentinelShield-PRO/1.0.5 (Android Anti-Spyware; free-osint)"
+
+        fun mapRadioType(technology: String): String? = when (technology.uppercase()) {
+            "NR", "5G" -> "nr"
+            "LTE", "4G" -> "lte"
+            "WCDMA", "UMTS", "3G" -> "wcdma"
+            "GSM", "2G" -> "gsm"
+            else -> null
+        }
+
+        fun buildCellPayload(cell: CellEvidence): JSONObject? {
+            val mcc = cell.mcc?.toIntOrNull() ?: return null
+            val mnc = cell.mnc?.toIntOrNull() ?: return null
+            val lac = cell.areaCode ?: return null
+            val cellId = cell.cellId ?: return null
+            val radioType = mapRadioType(cell.technology) ?: return null
+
+            val tower = JSONObject().apply {
+                put("radioType", radioType)
+                put("mobileCountryCode", mcc)
+                put("mobileNetworkCode", mnc)
+                put("locationAreaCode", lac)
+                put("cellId", cellId)
+                cell.signalDbm?.let { put("signalStrength", it) }
+            }
+            val towers = org.json.JSONArray().put(tower)
+            return JSONObject().apply {
+                put("considerIp", false)
+                put("cellTowers", towers)
+            }
+        }
+
+        fun parseResponse(httpCode: Int, body: String): TowerLookupOutcome {
+            if (httpCode == 404) {
+                return TowerLookupOutcome(
+                    coordinates = null,
+                    confidence = TowerLocationConfidence.UNKNOWN_LOCATION,
+                    samplesCount = null,
+                    statusDetail = "BEACONDB_NOT_FOUND",
+                    attribution = BEACONDB_ATTRIBUTION,
+                    tokenTierUsed = "BEACONDB"
+                )
+            }
+            if (httpCode !in 200..299 || body.isBlank()) {
+                return TowerLookupOutcome(
+                    coordinates = null,
+                    confidence = TowerLocationConfidence.UNKNOWN_LOCATION,
+                    samplesCount = null,
+                    statusDetail = "BEACONDB_HTTP_$httpCode",
+                    attribution = BEACONDB_ATTRIBUTION,
+                    tokenTierUsed = "BEACONDB"
+                )
+            }
+            val json = JSONObject(body)
+            // Strict anti-IP-fallback gate: never present user's IP city as a cell tower location
+            val fallback = json.optString("fallback", "").lowercase()
+            if (fallback.isNotEmpty()) {
+                return TowerLookupOutcome(
+                    coordinates = null,
+                    confidence = TowerLocationConfidence.UNKNOWN_LOCATION,
+                    samplesCount = null,
+                    statusDetail = "BEACONDB_REJECTED_FALLBACK_$fallback".uppercase(),
+                    attribution = BEACONDB_ATTRIBUTION,
+                    tokenTierUsed = "BEACONDB"
+                )
+            }
+            val loc = json.optJSONObject("location") ?: return TowerLookupOutcome(
+                coordinates = null,
+                confidence = TowerLocationConfidence.UNKNOWN_LOCATION,
+                samplesCount = null,
+                statusDetail = "BEACONDB_NO_LOCATION",
+                attribution = BEACONDB_ATTRIBUTION,
+                tokenTierUsed = "BEACONDB"
+            )
+            if (!loc.has("lat") || !loc.has("lng")) {
+                return TowerLookupOutcome(
+                    coordinates = null,
+                    confidence = TowerLocationConfidence.UNKNOWN_LOCATION,
+                    samplesCount = null,
+                    statusDetail = "BEACONDB_INVALID_LOCATION",
+                    attribution = BEACONDB_ATTRIBUTION,
+                    tokenTierUsed = "BEACONDB"
+                )
+            }
+            val lat = loc.getDouble("lat")
+            val lng = loc.getDouble("lng")
+            val accuracy = json.optDouble("accuracy", 2500.0).toFloat()
+            val confidence = if (accuracy <= 2500f) {
+                TowerLocationConfidence.VERIFIED_DATABASE_LOCATION
+            } else {
+                TowerLocationConfidence.DATABASE_LOCATION_LIMITED_CONFIDENCE
+            }
+            return TowerLookupOutcome(
+                coordinates = CellCoordinates(
+                    latitude = lat,
+                    longitude = lng,
+                    accuracyMeters = accuracy,
+                    provenance = "beacondb_${confidence.name.lowercase()}",
+                    source = "BeaconDB API"
+                ),
+                confidence = confidence,
+                samplesCount = null,
+                statusDetail = "BEACONDB_VERIFIED_HTTP_200",
+                attribution = BEACONDB_ATTRIBUTION,
+                tokenTierUsed = "BEACONDB"
+            )
+        }
+    }
+
+    private val BEACONDB_ENDPOINT get() = BeaconDbCodec.BEACONDB_ENDPOINT
+    private val BEACONDB_ATTRIBUTION get() = BeaconDbCodec.BEACONDB_ATTRIBUTION
+    private val BEACONDB_USER_AGENT get() = BeaconDbCodec.BEACONDB_USER_AGENT
+
+    private fun buildBeaconDbCellPayload(cell: CellEvidence): JSONObject? =
+        BeaconDbCodec.buildCellPayload(cell)
+
+    private fun parseBeaconDbResponse(httpCode: Int, body: String): TowerLookupOutcome =
+        BeaconDbCodec.parseResponse(httpCode, body)
 }
