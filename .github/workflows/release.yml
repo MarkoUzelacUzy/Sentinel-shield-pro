@@ -160,13 +160,21 @@ jobs:
           - SHA-256: recorded in SHA256SUMS.txt
           EOF
 
-      - name: Upload verification records only
+          mkdir -p "release/$VERSION/debug"
+          cp "dist/debug/$APK_NAME" "release/$VERSION/debug/$APK_NAME"
+          cp dist/debug/APK-SIGNATURE.txt "release/$VERSION/debug/APK-SIGNATURE.txt"
+          cp dist/debug/SHA256SUMS.txt "release/$VERSION/debug/SHA256SUMS.txt"
+          cp dist/debug/BUILD-REPORT.md "release/$VERSION/debug/BUILD-REPORT.md"
+
+      - name: Upload Debug APK and verification records
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sentinel-shield-${{ steps.version.outputs.tag }}-debug
           path: |
-            dist/debug/BUILD-REPORT.md
-            dist/debug/SHA256SUMS.txt
+            release/${{ steps.version.outputs.value }}/debug/*.apk
+            release/${{ steps.version.outputs.value }}/debug/APK-SIGNATURE.txt
+            release/${{ steps.version.outputs.value }}/debug/SHA256SUMS.txt
+            release/${{ steps.version.outputs.value }}/debug/BUILD-REPORT.md
           if-no-files-found: error
           retention-days: 30
 

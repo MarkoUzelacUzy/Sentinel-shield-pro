@@ -11,6 +11,7 @@
 | [play/en-US](play/en-US/) and [play/hr](play/hr/) | Store title, short and full descriptions, and release notes for code 10006. The Android interface is in English. |
 | [play/en-US/images](play/en-US/images/) | 512 × 512 icon, 1024 × 500 feature graphic and three phone previews. The previews use existing project screenshots, converted to RGB. Replace them with captures of the approved signed build before submission. |
 | [Inspection report](inspection-report.json) | Public record of the specific unsigned build below, including hashes, permissions and library alignment. Not a production signature. |
+| [SentinelShieldPRO-1.0.6-debug.apk](SentinelShieldPRO-1.0.6-debug.apk) | Installable debug test APK for version 1.0.6. It is signed with an ephemeral debug key and is not a production release. |
 | `unsigned/` (local only) | Optimized `SentinelShieldPRO-1.0.6-release-unsigned.apk` and `.aab`, `BUILD-REPORT.json`, `SHA256SUMS.txt`. Inspection only. Do not install or upload. |
 | `signed/` (local only) | Generated only by the owner-key release process. Use `SentinelShieldPRO-1.0.6-release-signed.aab` for Play. Retain the local APK for device checks. |
 
